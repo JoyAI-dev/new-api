@@ -22,6 +22,7 @@ import (
 	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/logger"
 	"github.com/QuantumNous/new-api/model"
+	"github.com/gin-gonic/gin"
 )
 
 // This file implements the host half of the gateway idempotent submission
@@ -1043,4 +1044,94 @@ func MarshalJSONBody(value any) ([]byte, error) {
 		return nil, err
 	}
 	return bytes.TrimRight(buf.Bytes(), "\n"), nil
+}
+
+// ---------------------------------------------------------------------------
+// Worker refs pre-upload (§4.2 refs store, parent item 2)
+// ---------------------------------------------------------------------------
+
+// maxWorkerRefBytes mirrors the worker put_ref body limit (20 MiB).
+const maxWorkerRefBytes = 20 << 20
+
+// workerRefFields are the multipart file-part fields of the gateway client
+// contract that name reference imagery.
+var workerRefFields = []string{"reference_image", "references", "first_frame", "last_frame", "mid_frame"}
+
+// IsWorkerGatewayChannel reports whether a task-plugin channel is a Joy
+// worker gateway channel: its plugin config declares a worker_id (§4.1).
+// Only worker channels get the refs pre-upload and the §4.1.1 signing
+// headers; other task-plugin channels are untouched.
+func IsWorkerGatewayChannel(channel *model.Channel) bool {
+	if channel == nil {
+		return false
+	}
+	cfg := channel.GetOtherSettings().PluginConfig
+	if len(cfg) == 0 {
+		return false
+	}
+	var parsed map[string]any
+	if err := json.Unmarshal(cfg, &parsed); err != nil {
+		return false
+	}
+	workerID, ok := parsed["worker_id"].(string)
+	return ok && strings.TrimSpace(workerID) != ""
+}
+
+// EnsureWorkerRefs uploads every reference file part of a multipart task
+// submission to the target worker's refs store BEFORE the job that names
+// them is dispatched — the worker answers 422 missing_refs otherwise. It is
+// a no-op for non-worker channels and non-multipart submissions. A 200/201
+// answer (already present or newly stored) is success; any 4xx/5xx or
+// transport failure returns an error, and the caller must NOT submit the
+// job: the record stays unaccepted (PENDING) and the submission is
+// retryable. The upload is idempotent (content-addressed PUT), so retries
+// and multi-attempt dispatches never double-store.
+func EnsureWorkerRefs(c *gin.Context, channel *model.Channel) error {
+	if channel == nil || !IsWorkerGatewayChannel(channel) {
+		return nil
+	}
+	if !strings.Contains(c.GetHeader("Content-Type"), "multipart/form-data") {
+		return nil
+	}
+	form, err := common.ParseMultipartFormReusable(c)
+	if err != nil {
+		return err
+	}
+	defer form.RemoveAll()
+	keys := channel.GetKeys()
+	bearer := ""
+	if len(keys) > 0 {
+		bearer = keys[0]
+	}
+	client := &WorkerJobClient{BaseURL: channel.GetBaseURL(), Bearer: bearer}
+	ctx := c.Request.Context()
+	for _, field := range workerRefFields {
+		for _, header := range form.File[field] {
+			file, openErr := header.Open()
+			if openErr != nil {
+				return fmt.Errorf("refs upload %s: open part: %w", field, openErr)
+			}
+			data, readErr := io.ReadAll(io.LimitReader(file, maxWorkerRefBytes+1))
+			file.Close()
+			if readErr != nil {
+				return fmt.Errorf("refs upload %s: read part: %w", field, readErr)
+			}
+			if int64(len(data)) > maxWorkerRefBytes {
+				return fmt.Errorf("refs upload %s: part exceeds the worker 20 MiB limit", field)
+			}
+			contentType := header.Header.Get("Content-Type")
+			if strings.TrimSpace(contentType) == "" {
+				contentType = http.DetectContentType(data)
+			}
+			sha := SHA256Hex(data)
+			resp, putErr := client.PutRef(ctx, sha, contentType, data)
+			if putErr != nil {
+				return fmt.Errorf("refs upload %s sha=%s: %w", field, sha, putErr)
+			}
+			if resp.StatusCode != http.StatusOK && resp.StatusCode != http.StatusCreated {
+				return fmt.Errorf("refs upload %s sha=%s: worker answered HTTP %d (%s)", field, sha, resp.StatusCode, resp.Code)
+			}
+		}
+	}
+	return nil
 }

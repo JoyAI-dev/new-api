@@ -700,6 +700,21 @@ func executeTaskSubmissionWith(
 
 		service.AppendUsedChannel(c, channel.Id)
 
+		// §4.2 refs pre-upload: a multipart submission's reference file
+		// parts go to the target worker's refs store BEFORE the job that
+		// names them is posted (the worker answers 422 missing_refs
+		// otherwise). A failed upload means the job was never posted: the
+		// record stays unaccepted (PENDING) and the submission is
+		// retryable. No-op for non-worker channels and JSON submissions.
+		if refsErr := service.EnsureWorkerRefs(c, channel); refsErr != nil {
+			logger.LogError(c, common.LogText("worker refs pre-upload failed for channel %d: %s", channel.Id, refsErr.Error()))
+			if idemRecord := idempotencyRecordFromContext(c); idemRecord != nil {
+				service.RecordIdempotencyAttempt(idemRecord, channel.Id, model.TaskIdempotencyAttemptRejected, "refs_upload_failed", refsErr.Error())
+			}
+			taskErr = service.TaskErrorWrapperLocal(refsErr, "refs_upload_failed", http.StatusBadGateway)
+			break
+		}
+
 		// §5.3 rule 4: persist the selected channel on the idempotency
 		// record before any network request goes out. A fencing-stale write
 		// means another owner took the record: abort instead of dispatching
