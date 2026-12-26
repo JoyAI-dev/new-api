@@ -152,7 +152,7 @@ func GetTaskIdempotencyByKey(userId int, idemKey string) (*TaskIdempotencyRecord
 		return nil, false, nil
 	}
 	var record *TaskIdempotencyRecord
-	err := DB.Where("user_id = ? AND idempotency_key = ?", userId, idemKey).First(&record).Error
+	err := DB.Where("user_id = ? AND idem_key = ?", userId, idemKey).First(&record).Error
 	exist, err := RecordExist(err)
 	if err != nil {
 		return nil, false, err
@@ -166,7 +166,7 @@ func GetTaskIdempotencyById(id int64) (*TaskIdempotencyRecord, bool, error) {
 		return nil, false, nil
 	}
 	var record *TaskIdempotencyRecord
-	err := DB.First(record, "id = ?", id).Error
+	err := DB.First(&record, "id = ?", id).Error
 	exist, err := RecordExist(err)
 	if err != nil {
 		return nil, false, err

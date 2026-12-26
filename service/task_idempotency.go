@@ -604,7 +604,7 @@ func SettleIdempotencyRecordForTask(ctx context.Context, task *model.Task) {
 	}
 	if !won {
 		// Already settled or fenced; the terminal snapshot stands.
-		logger.LogDebug(ctx, common.LogText("idempotency record for task %s already settled", task.TaskID))
+		logger.LogDebug(ctx, "idempotency record for task %s already settled", task.TaskID)
 	}
 }
 
@@ -698,7 +698,7 @@ func SweepPendingIdempotencyRecords(ctx context.Context) (SweepResult, error) {
 					logger.LogError(ctx, common.LogText("flag idempotency record %d for adjudication failed: %s", record.ID, flagErr.Error()))
 				}
 			}
-			logger.LogDebug(ctx, common.LogText("idempotency sweeper held record %d (key %s): %s", record.ID, record.IdemKey, reason))
+			logger.LogDebug(ctx, "idempotency sweeper held record %d (key %s): %s", record.ID, record.IdemKey, reason)
 			continue
 		}
 		refunded := false
@@ -921,6 +921,13 @@ func AdjudicateIdempotencyRecord(ctx context.Context, record *model.TaskIdempote
 // persisted terminal wins via UpdateWithStatus CAS; a CAS loss means a
 // concurrent poller already settled it and no second refund happens).
 func ForceFailTaskForAdjudication(ctx context.Context, task *model.Task, reason string) bool {
+	if task.Status == model.TaskStatusSuccess || task.Status == model.TaskStatusFailure {
+		// Already terminal: nothing to force-fail and no refund to give.
+		// §5.4 first-persisted-terminal-wins — a refund happens exactly once,
+		// so a second call (cancel racing the poller, repeated adjudication)
+		// is a no-op rather than a double refund.
+		return true
+	}
 	oldStatus := task.Status
 	task.Status = model.TaskStatusFailure
 	task.FailReason = reason
