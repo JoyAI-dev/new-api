@@ -37,6 +37,15 @@ var ErrorLogEnabled bool
 var TaskQueryLimit int
 var TaskTimeoutMinutes int
 var TaskPollMaxFailures = 20
+
+// Host-level idempotent task submission lifecycle (gateway playbook §5.3).
+var TaskIdempotencyLeaseSeconds int
+var TaskIdempotencyPendingTTLSeconds int
+var TaskIdempotencySweepEnabled bool
+
+// Joy worker signing key file (HMAC-SHA256 shared secret, 0600). Empty
+// disables host-signed worker requests.
+var JoyWorkerSignKeyFile string
 var TaskPluginProtocolTimeoutSeconds int
 var TaskPluginProtocolTickMilliseconds int
 var TaskPluginProtocolTickJitterMilliseconds int
