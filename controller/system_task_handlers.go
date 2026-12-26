@@ -23,6 +23,36 @@ func RegisterScheduledSystemTasks() {
 	service.RegisterSystemTaskHandler(midjourneyPollHandler{})
 	service.RegisterSystemTaskHandler(asyncTaskPollHandler{})
 	service.RegisterSystemTaskHandler(systemTaskCleanupHandler{})
+	service.RegisterSystemTaskHandler(taskIdempotencySweepHandler{})
+}
+
+// taskIdempotencySweepHandler runs the §5.3 rule 6 PENDING_TTL idempotency
+// sweeper. Each pass releases the reservations of stale unaccepted records
+// (refunding an orphaned reservation to the wallet) and holds + flags
+// result-unknown and zero-candidate records for admin adjudication. The
+// enablement comes from TASK_IDEMPOTENCY_SWEEP_ENABLED.
+type taskIdempotencySweepHandler struct{}
+
+func (taskIdempotencySweepHandler) Type() string { return model.SystemTaskTypeTaskIdempotencySweep }
+
+func (taskIdempotencySweepHandler) Enabled() bool { return constant.TaskIdempotencySweepEnabled }
+
+func (taskIdempotencySweepHandler) Interval() time.Duration { return time.Minute }
+
+func (taskIdempotencySweepHandler) NewPayload() any { return nil }
+
+func (taskIdempotencySweepHandler) Run(ctx context.Context, task *model.SystemTask, runnerID string) {
+	result, err := service.SweepPendingIdempotencyRecords(ctx)
+	status := model.SystemTaskStatusSucceeded
+	if err != nil {
+		status = model.SystemTaskStatusFailed
+	}
+	finishSystemTaskHandler(task, runnerID, status, map[string]int{
+		"scanned":  result.Scanned,
+		"released": result.Released,
+		"refunded": result.Refunded,
+		"held":     result.Held,
+	}, err)
 }
 
 // systemTaskCleanupHandler deletes, once a day, the finished system tasks
