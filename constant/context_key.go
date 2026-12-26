@@ -91,4 +91,14 @@ const (
 	ContextKeyTokenAuditParams ContextKey = "token_audit_params"
 	// ContextKeyTokenAuditSucceeded disambiguates token responses that exceed the audit buffer.
 	ContextKeyTokenAuditSucceeded ContextKey = "token_audit_succeeded"
+
+	// ContextKeyIdempotencyRecord holds the *model.TaskIdempotencyRecord of the
+	// current submission when the Idempotency-Key gate admitted a dispatch.
+	// Downstream hooks (dispatch marking, attempt logging, settlement) read it
+	// instead of re-querying by key.
+	ContextKeyIdempotencyRecord ContextKey = "idempotency_record"
+	// ContextKeyIdempotencyPublicRequestID is the stable public task id assigned
+	// at record insert time; relay uses it as the task's public id so a
+	// replayed submission resolves to the same task view.
+	ContextKeyIdempotencyPublicRequestID ContextKey = "idempotency_public_request_id"
 )

@@ -10,8 +10,10 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"mime/multipart"
 	"net/http"
 	"os"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -929,6 +931,71 @@ func VerifyIdempotencyRecordOnChannel(ctx context.Context, record *model.TaskIde
 // transient headers do not) — the caller supplies the normalized bytes.
 func CanonicalRequestDigest(body []byte) string {
 	return SHA256Hex(body)
+}
+
+// MultipartFileDescriptor is one file part inside the canonical multipart
+// descriptor. The file bytes participate through SHA256; the transient part
+// headers (boundary, filename, part Content-Type) deliberately do not.
+type MultipartFileDescriptor struct {
+	Field  string `json:"field"`
+	Index  int    `json:"index"`
+	SHA256 string `json:"sha256"`
+	Size   int64  `json:"size"`
+}
+
+// multipartDescriptor is the deterministic byte form of a multipart task
+// submission used for the §5.3 idempotency digest. Go marshals map keys in
+// sorted order and the file list is sorted by (field, index), so the same
+// logical request always normalizes to the same bytes regardless of the
+// random multipart boundary.
+type multipartDescriptor struct {
+	Values map[string][]string        `json:"values"`
+	Files  []MultipartFileDescriptor `json:"files"`
+}
+
+// NormalizeMultipartDescriptor builds the canonical byte form of a parsed
+// multipart form. It streams each file part through SHA256 (so large uploads
+// are not buffered whole) and records the declared size from the part header.
+// The returned bytes are stable: identical logical submissions produce
+// identical digests, which is what lets a retried multipart request replay
+// instead of colliding.
+func NormalizeMultipartDescriptor(form *multipart.Form) ([]byte, error) {
+	if form == nil {
+		return nil, errors.New("nil multipart form")
+	}
+	desc := multipartDescriptor{
+		Values: form.Value,
+		Files:  make([]MultipartFileDescriptor, 0, len(form.File)),
+	}
+	if desc.Values == nil {
+		desc.Values = map[string][]string{}
+	}
+	fields := make([]string, 0, len(form.File))
+	for field := range form.File {
+		fields = append(fields, field)
+	}
+	sort.Strings(fields)
+	for _, field := range fields {
+		for index, header := range form.File[field] {
+			file, err := header.Open()
+			if err != nil {
+				return nil, err
+			}
+			hash := sha256.New()
+			if _, copyErr := io.Copy(hash, file); copyErr != nil {
+				file.Close()
+				return nil, copyErr
+			}
+			file.Close()
+			desc.Files = append(desc.Files, MultipartFileDescriptor{
+				Field:  field,
+				Index:  index,
+				SHA256: hex.EncodeToString(hash.Sum(nil)),
+				Size:   header.Size,
+			})
+		}
+	}
+	return json.Marshal(desc)
 }
 
 // MarshalJSONBody is a small helper for building canonical worker job bodies

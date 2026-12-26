@@ -122,12 +122,24 @@ func Distribute() func(c *gin.Context) {
 					logTaskPluginChannelDecision(c, selectErr.Channel, modelRequest.Model, "channel_rejected", "identity_mismatch")
 				}
 				message := selectErr.Message
+				statusCode := selectErr.StatusCode
+				errorCode := selectErr.Code
 				if selectErr.NoAvailableChannel {
 					message = noAvailableChannelMessage(c, usingGroup, modelRequest.Model, selectErr.MessageID)
+					// Zero-candidate ruling (§5.3 rule 9 / §9 T9): while the
+					// idempotency gate is active for this submission, "no
+					// eligible channel" is a host-level state error with its
+					// own code. The record stays PENDING with its reservation
+					// held — it is neither released nor failed here; a later
+					// same-key retry or admin adjudication resolves it.
+					if _, recordActive := common.GetContextKeyType[*model.TaskIdempotencyRecord](c, constant.ContextKeyIdempotencyRecord); recordActive {
+						statusCode = http.StatusServiceUnavailable
+						errorCode = types.ErrorCode("no_eligible_channel")
+					}
 				} else if selectErr.MessageID != "" {
 					message = i18n.T(c, selectErr.MessageID, selectErr.Params)
 				}
-				abortWithOpenAiMessage(c, selectErr.StatusCode, message, selectErr.Code)
+				abortWithOpenAiMessage(c, statusCode, message, errorCode)
 				return
 			}
 		}
