@@ -15,7 +15,7 @@ func SetTaskRouter(router *gin.Engine) {
 	taskSubmitRouter := router.Group("/v1/tasks")
 	taskSubmitRouter.Use(middleware.RouteTag("relay"), middleware.TokenAuth())
 	{
-		taskSubmitRouter.POST("/:key", middleware.PrepareTaskPluginSubmit(), middleware.Distribute(), controller.RelayTask)
+		taskSubmitRouter.POST("/:key", middleware.PrepareTaskPluginSubmit(), middleware.TaskIdempotencyGate(), middleware.Distribute(), controller.RelayTask)
 	}
 
 	taskReadRouter := router.Group("/v1/tasks")
@@ -23,6 +23,12 @@ func SetTaskRouter(router *gin.Engine) {
 	{
 		taskReadRouter.GET("/:key", controller.GetTask)
 		taskReadRouter.GET("/:key/artifacts", controller.GetTaskArtifacts)
+		// §5.1 host-side cancel: ownership check → original channel +
+		// upstream job id → worker idempotent cancel.
+		taskReadRouter.POST("/:key/cancel", controller.CancelTask)
+		// §3/§5.2 key recovery: GET /v1/tasks?key=<Idempotency-Key>, scoped
+		// to the authenticated caller's tenant.
+		taskReadRouter.GET("", controller.GetTaskByIdempotencyKey)
 	}
 
 	taskContentRouter := router.Group("/v1/tasks")

@@ -26,6 +26,11 @@ const (
 	SystemTaskTypeAsyncTaskPoll  = "async_task_poll"
 	SystemTaskTypeChannelBalance = "channel_balance"
 	SystemTaskTypeCleanup        = "system_task_cleanup"
+	// SystemTaskTypeTaskIdempotencySweep runs the §5.3 rule 6 PENDING_TTL
+	// sweeper: it releases orphaned reservations of unaccepted idempotency
+	// records and flags result-unknown / zero-candidate records for admin
+	// adjudication (§5.3 rules 8-9).
+	SystemTaskTypeTaskIdempotencySweep = "task_idempotency_sweep"
 
 	systemTaskCleanupBatchSize = 500
 )

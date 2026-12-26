@@ -414,7 +414,10 @@ func (a *TaskAdaptor) DoRequest(c *gin.Context, info *relaycommon.RelayInfo, bod
 	wasStream := info.IsStream
 	info.IsStream = false
 	defer func() { info.IsStream = wasStream }()
-	if info.ChannelType == constant.ChannelTypeTaskPlugin && a.plugin.HasProviderHook("signRequest") {
+	// The submit body digest is needed both for a plugin signRequest hook and
+	// for the §4.1.1 host signing that a worker-gateway channel adds in
+	// SignUpstreamRequest, so the body is read for either.
+	if info.ChannelType == constant.ChannelTypeTaskPlugin && (a.plugin.HasProviderHook("signRequest") || a.isWorkerGateway()) {
 		var raw []byte
 		if body != nil {
 			var err error
@@ -1374,6 +1377,21 @@ func (a *TaskAdaptor) channelSetting() kitdto.ChannelSettings {
 	return a.info.ChannelSetting
 }
 
+// isWorkerGateway reports whether the executing channel binds a §4.1 worker:
+// a task-plugin channel whose plugin_config carries a non-empty worker_id. The
+// worker job API authenticates the channel key as a Bearer token, so such a
+// channel must send "Bearer <key>" rather than the bare api_key auth header.
+func (a *TaskAdaptor) isWorkerGateway() bool {
+	if a.info == nil || !a.info.HasChannelMeta() || a.info.ChannelId == 0 {
+		return false
+	}
+	channel, err := model.CacheGetChannel(a.info.ChannelId)
+	if err != nil || channel == nil {
+		return false
+	}
+	return service.IsWorkerGatewayChannel(channel)
+}
+
 // applyUpstreamCredentials sets ctx.upstream together with the credentials
 // every driver hook reads. A New API channel (type 60) is another gateway:
 // the plugin must address its own prefixed native routes there, and the
@@ -1389,6 +1407,16 @@ func (a *TaskAdaptor) applyUpstreamCredentials(ctx map[string]any, channelType i
 		return nil
 	}
 	ctx["upstream"] = map[string]any{"kind": pluginruntime.UpstreamKindVendor}
+	// A §4.1 worker-gateway channel (type 61 binding a worker_id) authenticates
+	// with its channel key as a Bearer token, exactly like a New API gateway
+	// above, instead of the plugin's bare api_key header that the worker's
+	// Bearer check would reject with 401 unauthorized.
+	if channelType == constant.ChannelTypeTaskPlugin && a.isWorkerGateway() {
+		ctx["auth"] = map[string]any{"authHeader": "Bearer " + key}
+		ctx["authHeader"] = "Bearer " + key
+		ctx["apiKey"] = key
+		return nil
+	}
 	credential, err := a.parseTaskCredential(channelType, key)
 	if err != nil {
 		return err

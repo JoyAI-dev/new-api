@@ -1049,21 +1049,42 @@ func RefreshTaskPluginRequest(c *gin.Context) *dto.TaskError {
 		return nil
 	}
 	var requestBody map[string]any
-	if err := common.UnmarshalBodyReusable(c, &requestBody); err != nil {
+	isMultipart := strings.Contains(c.GetHeader("Content-Type"), "multipart/form-data")
+	var payloadText string
+	if isMultipart {
+		form, formErr := common.ParseMultipartFormReusable(c)
+		if formErr != nil {
+			return service.TaskErrorWrapperLocal(formErr, "invalid_request", http.StatusBadRequest)
+		}
+		if payloadValues := form.Value["payload"]; len(payloadValues) > 0 {
+			payloadText = payloadValues[0]
+		}
+		form.RemoveAll()
+		if strings.TrimSpace(payloadText) == "" {
+			return service.TaskErrorWrapperLocal(errors.New("payload field is required for multipart task submissions"), "invalid_request", http.StatusBadRequest)
+		}
+		if err := common.Unmarshal([]byte(payloadText), &requestBody); err != nil {
+			return service.TaskErrorWrapperLocal(err, "invalid_request", http.StatusBadRequest)
+		}
+	} else if err := common.UnmarshalBodyReusable(c, &requestBody); err != nil {
 		return service.TaskErrorWrapperLocal(err, "invalid_request", invalidRequestStatus(err))
 	}
 	c.Set("task_request", requestBody)
 	if pinnedValue, exists := c.Get(pluginruntime.ContextKeyPinnedPlugin); exists {
 		if pinned, ok := pinnedValue.(pluginruntime.PinnedPlugin); ok && pinned.Plugin != nil && pinned.Plugin.Meta.PreservesJSONOrder() {
-			storage, err := common.GetBodyStorage(c)
-			var raw []byte
-			if err == nil {
-				raw, err = storage.Bytes()
+			if isMultipart {
+				c.Set(pluginruntime.ContextKeyRequestBodyText, json.RawMessage(payloadText))
+			} else {
+				storage, err := common.GetBodyStorage(c)
+				var raw []byte
+				if err == nil {
+					raw, err = storage.Bytes()
+				}
+				if err != nil {
+					return service.TaskErrorWrapperLocal(err, "invalid_request", http.StatusBadRequest)
+				}
+				c.Set(pluginruntime.ContextKeyRequestBodyText, json.RawMessage(raw))
 			}
-			if err != nil {
-				return service.TaskErrorWrapperLocal(err, "invalid_request", http.StatusBadRequest)
-			}
-			c.Set(pluginruntime.ContextKeyRequestBodyText, json.RawMessage(raw))
 		}
 	}
 	return nil
@@ -1917,8 +1938,39 @@ func PrepareTaskPluginSubmit() gin.HandlerFunc {
 			plugin.Meta.Key,
 			plugin.Meta.Version,
 		)
+		// Generic multipart entry (gateway client contract): a `payload`
+		// field carrying the JSON request plus file parts (reference_image /
+		// references / first_frame / last_frame / mid_frame). The file parts
+		// stay in the body storage — the plugin adaptor's submitContext
+		// re-parses the form and exposes them to the plugin as ctx.files.
+		// Pure-JSON clients keep the byte-identical path below. Model
+		// folding for multipart rewrites task_request in memory only; the
+		// stored multipart body keeps the client's spelling (rewriting a
+		// form part would re-encode the whole body).
+		isMultipart := strings.Contains(c.GetHeader("Content-Type"), "multipart/form-data")
 		var requestBody map[string]any
-		if err := common.UnmarshalBodyReusable(c, &requestBody); err != nil {
+		if isMultipart {
+			form, formErr := common.ParseMultipartFormReusable(c)
+			if formErr != nil {
+				c.AbortWithStatusJSON(http.StatusBadRequest, gin.H{"error": gin.H{"message": "multipart form parse failed: " + formErr.Error(), "type": "invalid_request_error"}})
+				return
+			}
+			var payloadText string
+			if payloadValues := form.Value["payload"]; len(payloadValues) > 0 {
+				payloadText = payloadValues[0]
+			}
+			form.RemoveAll()
+			if strings.TrimSpace(payloadText) == "" {
+				c.AbortWithStatusJSON(http.StatusBadRequest, gin.H{"error": gin.H{"message": "payload field is required for multipart task submissions", "type": "invalid_request_error"}})
+				return
+			}
+			if err := common.Unmarshal([]byte(payloadText), &requestBody); err != nil || requestBody == nil {
+				c.AbortWithStatusJSON(http.StatusBadRequest, gin.H{"error": gin.H{"message": "payload field must be a JSON object", "type": "invalid_request_error"}})
+				return
+			}
+			// The payload text is the body the JSON-order text hooks get.
+			c.Set(pluginruntime.ContextKeyRequestBodyText, json.RawMessage(payloadText))
+		} else if err := common.UnmarshalBodyReusable(c, &requestBody); err != nil {
 			c.AbortWithStatusJSON(invalidRequestStatus(err), gin.H{"error": gin.H{"message": err.Error(), "type": "invalid_request_error"}})
 			return
 		}
@@ -1949,8 +2001,10 @@ func PrepareTaskPluginSubmit() gin.HandlerFunc {
 			}
 		}
 		c.Set("task_request", requestBody)
-		if plugin.Meta.PreservesJSONOrder() {
-			// The body as stored after any model rewrite: the text hooks get.
+		if plugin.Meta.PreservesJSONOrder() && !isMultipart {
+			// The body as stored after any model rewrite: the text hooks
+			// get. Multipart submissions already set the payload text above
+			// (the stored body is multipart, not JSON).
 			storage, err := common.GetBodyStorage(c)
 			var raw []byte
 			if err == nil {

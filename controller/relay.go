@@ -681,9 +681,53 @@ func executeTaskSubmissionWith(
 				break
 			}
 		}
+		// §5.3 rule 7c: a takeover of a result-unknown DISPATCHING record
+		// recovers on the original channel only — a different worker would
+		// not dedup the idempotency key, so free re-dispatch is forbidden.
+		if recoveryChannelId := idempotencyRecoveryChannelFromContext(c); recoveryChannelId > 0 && channel != nil && channel.Id != recoveryChannelId {
+			recoveryChannel, recoveryErr := model.GetChannelById(recoveryChannelId, true)
+			if recoveryErr != nil || recoveryChannel == nil || recoveryChannel.Status != common.ChannelStatusEnabled {
+				taskErr = service.TaskErrorWrapperLocal(errors.New("recovery channel unavailable"), "no_eligible_channel", http.StatusServiceUnavailable)
+				break
+			}
+			channel = recoveryChannel
+			if setupErr := middleware.SetupContextForSelectedChannel(c, channel, relayInfo.OriginModelName); setupErr != nil {
+				taskErr = service.TaskErrorWrapperLocal(setupErr.Err, "setup_locked_channel_failed", http.StatusInternalServerError)
+				break
+			}
+		}
 		diagnostics.attempt(retryParam.GetRetry()+1, channel, relayInfo.LockedChannel != nil)
 
 		service.AppendUsedChannel(c, channel.Id)
+
+		// §4.2 refs pre-upload: a multipart submission's reference file
+		// parts go to the target worker's refs store BEFORE the job that
+		// names them is posted (the worker answers 422 missing_refs
+		// otherwise). A failed upload means the job was never posted: the
+		// record stays unaccepted (PENDING) and the submission is
+		// retryable. No-op for non-worker channels and JSON submissions.
+		if refsErr := service.EnsureWorkerRefs(c, channel); refsErr != nil {
+			logger.LogError(c, common.LogText("worker refs pre-upload failed for channel %d: %s", channel.Id, refsErr.Error()))
+			if idemRecord := idempotencyRecordFromContext(c); idemRecord != nil {
+				service.RecordIdempotencyAttempt(idemRecord, channel.Id, model.TaskIdempotencyAttemptRejected, "refs_upload_failed", refsErr.Error())
+			}
+			taskErr = service.TaskErrorWrapperLocal(refsErr, "refs_upload_failed", http.StatusBadGateway)
+			break
+		}
+
+		// §5.3 rule 4: persist the selected channel on the idempotency
+		// record before any network request goes out. A fencing-stale write
+		// means another owner took the record: abort instead of dispatching
+		// as a zombie.
+		if idemRecord := idempotencyRecordFromContext(c); idemRecord != nil {
+			if markErr := service.MarkIdempotencyDispatching(idemRecord, channel.Id); markErr != nil {
+				logger.LogError(c, common.LogText("idempotency dispatch marking failed for channel %d: %s", channel.Id, markErr.Error()))
+				taskErr = service.TaskErrorWrapperLocal(markErr, "request_in_flight", http.StatusConflict)
+				taskErr.NoRetry = true
+				break
+			}
+		}
+
 		bodyStorage, bodyErr := common.GetBodyStorage(c)
 		if bodyErr != nil {
 			stage = "read_body"
@@ -706,6 +750,15 @@ func executeTaskSubmissionWith(
 		if taskErr == nil {
 			diagnostics.attemptSucceeded(retryParam.GetRetry()+1, result)
 			break
+		}
+
+		// §5.3 rule 5: log what this attempt proved. Worker 4xx/429/503
+		// answers are deterministic rejections (no job row left behind);
+		// everything else leaves the result unknown and holds the record
+		// for recovery or adjudication.
+		if idemRecord := idempotencyRecordFromContext(c); idemRecord != nil {
+			outcome, attemptCode := classifyIdempotencyAttempt(taskErr)
+			service.RecordIdempotencyAttempt(idemRecord, channel.Id, outcome, attemptCode, taskErr.Message)
 		}
 
 		taskAPIError := taskSubmissionAPIError(taskErr)
@@ -860,6 +913,18 @@ func executeTaskSubmissionWith(
 		diagnostics.failed("settle", "billing_error", taskErr, true)
 		return nil, taskErr
 	}
+
+	// §5.3 rule 4: bind the persisted task and its accounting reference to
+	// the idempotency record. A fencing-stale mark means the record changed
+	// owner mid-flight: the submission is already dispatched and billed, so
+	// flag the record for adjudication instead of failing it.
+	if idemRecord := idempotencyRecordFromContext(c); idemRecord != nil {
+		if markErr := service.MarkIdempotencyDispatched(idemRecord, task, relayInfo.RequestId, relayInfo.BillingSource, relayInfo.SubscriptionId, relayInfo.TokenId); markErr != nil {
+			logger.LogError(c, common.LogText("mark idempotency dispatched failed for task %s: %s", task.TaskID, markErr.Error()))
+			_ = idemRecord.FlagAwaitingAdjudication()
+		}
+	}
+
 	perfmetrics.RecordImmediateTaskResult(relayInfo, result.Immediate)
 	if task.Status != model.TaskStatusFailure {
 		service.MarkRequestPolicySuccess(c, nil)

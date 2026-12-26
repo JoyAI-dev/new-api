@@ -216,6 +216,13 @@ func initConstantEnv() {
 	constant.TaskTimeoutMinutes = GetEnvOrDefault("TASK_TIMEOUT_MINUTES", 4320)
 	// Consecutive unrecognized/transient poll failures before the task is failed and refunded.
 	constant.TaskPollMaxFailures = GetEnvOrDefault("TASK_POLL_MAX_FAILURES", 20)
+	// 宿主级幂等派发租约与 PENDING_TTL（秒）：租约覆盖一次派发尝试；TTL 只约束清扫器对
+	// 未受理记录的接管等待评估，不是释放的充分条件（§5.3 第 6/7 条）。
+	constant.TaskIdempotencyLeaseSeconds = GetEnvOrDefault("TASK_IDEMPOTENCY_LEASE_SECONDS", 120)
+	constant.TaskIdempotencyPendingTTLSeconds = GetEnvOrDefault("TASK_IDEMPOTENCY_PENDING_TTL_SECONDS", 600)
+	constant.TaskIdempotencySweepEnabled = GetEnvOrDefaultBool("TASK_IDEMPOTENCY_SWEEP_ENABLED", true)
+	// worker 签名密钥文件（与 worker 侧同一 0600 文件）；为空时宿主不发签名头。
+	constant.JoyWorkerSignKeyFile = GetEnvOrDefaultString("JOY_WORKER_SIGN_KEY_FILE", "")
 	// 声明式任务协议桥只观察数据库；这些值控制一次客户端观察连接，
 	// 不改变后台轮询或结算生命周期。
 	constant.TaskPluginProtocolTimeoutSeconds = GetEnvOrDefault("TASK_PLUGIN_PROTOCOL_TIMEOUT_SECONDS", 600)

@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 
 	"github.com/QuantumNous/new-api/common"
@@ -164,6 +165,21 @@ func (a *TaskAdaptor) signTaskRequest(ctx context.Context, channelType int, base
 
 // SignUpstreamRequest signs the submit request.
 func (a *TaskAdaptor) SignUpstreamRequest(c *gin.Context, info *relaycommon.RelayInfo, method string, target *url.URL, header http.Header) error {
+	// §4.1.1 host signing: a worker-gateway channel (type 61 binding a
+	// worker_id) authenticates with the channel key as Bearer AND signs
+	// (tenant, key, digest) with the shared secret; the worker's job_create
+	// rejects unsigned jobs. tenant is the new-api user id (the same value the
+	// idempotency gate records), key the raw Idempotency-Key, digest the
+	// submit body SHA256.
+	if info.ChannelType == constant.ChannelTypeTaskPlugin && a.isWorkerGateway() {
+		tenant := strconv.Itoa(c.GetInt("id"))
+		key := strings.TrimSpace(c.GetHeader("Idempotency-Key"))
+		if headers, err := service.WorkerSignedHeaders(tenant, key, a.bodySHA256); err == nil {
+			for name, value := range headers {
+				header.Set(name, value)
+			}
+		}
+	}
 	return a.signTaskRequest(c.Request.Context(), info.ChannelType, info.ChannelBaseUrl, info.ApiKey, a.credential, method, target, header, a.bodySHA256)
 }
 
