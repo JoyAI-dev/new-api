@@ -191,6 +191,11 @@ var accessTokenRouteRules = map[string]accessTokenRouteRule{
 	"DELETE /api/system-info/stale-instances":      accessTokenScopeRule("ops:write"),
 	"DELETE /api/system-info/instances/:node_name": accessTokenScopeRule("ops:write"),
 
+	// router/api-router.go: /api/task_idempotency (§5.3 rule 8 admin adjudication)
+	"GET /api/task_idempotency/records":                 accessTokenScopeRule("ops:read"),
+	"GET /api/task_idempotency/records/:id/verify":      accessTokenScopeRule("ops:read"),
+	"POST /api/task_idempotency/records/:id/adjudicate": accessTokenScopeRule("ops:write"),
+
 	// router/api-router.go: /api/plugin/task
 	"GET /api/plugin/task":                           accessTokenScopeRule("plugin:read"),
 	"POST /api/plugin/task":                          accessTokenScopeRule("plugin:write"),

@@ -36,7 +36,7 @@ func TestSetTaskRouterRegistersWithoutConflict(t *testing.T) {
 	require.NotPanics(t, func() { SetTaskRouter(engine) })
 
 	routes := engine.Routes()
-	require.Len(t, routes, 5)
+	require.Len(t, routes, 7)
 	actual := make(map[string]struct{}, len(routes))
 	for _, route := range routes {
 		actual[route.Method+" "+route.Path] = struct{}{}
@@ -46,6 +46,9 @@ func TestSetTaskRouterRegistersWithoutConflict(t *testing.T) {
 	assert.Contains(t, actual, http.MethodGet+" /v1/tasks/:key/artifacts")
 	assert.Contains(t, actual, http.MethodGet+" /v1/tasks/:key/artifacts/:artifact_key/content")
 	assert.Contains(t, actual, http.MethodHead+" /v1/tasks/:key/artifacts/:artifact_key/content")
+	// §5.1 host cancel and §3/§5.2 key-recovery endpoints.
+	assert.Contains(t, actual, http.MethodPost+" /v1/tasks/:key/cancel")
+	assert.Contains(t, actual, http.MethodGet+" /v1/tasks")
 	for route := range actual {
 		assert.NotContains(t, route, "/native/")
 	}
