@@ -487,7 +487,7 @@ func TakeoverTaskIdempotencyRecord(recordId int64, observedEpoch int64, observed
 		return nil, false, nil
 	}
 	var record *TaskIdempotencyRecord
-	if err := DB.First(record, "id = ?", recordId).Error; err != nil {
+	if err := DB.First(&record, "id = ?", recordId).Error; err != nil {
 		return nil, false, err
 	}
 	return record, true, nil
@@ -619,7 +619,7 @@ func ResetForResubmission(recordId int64, observedEpoch int64, newOwner string, 
 		return nil, false, nil
 	}
 	var record *TaskIdempotencyRecord
-	if err := DB.First(record, "id = ?", recordId).Error; err != nil {
+	if err := DB.First(&record, "id = ?", recordId).Error; err != nil {
 		return nil, false, err
 	}
 	return record, true, nil
