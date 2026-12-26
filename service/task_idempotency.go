@@ -382,6 +382,12 @@ type IdempotencyGateOutcome struct {
 	Task *model.Task
 	// LeaseExpireAt is the new lease deadline when Action=dispatch.
 	LeaseExpireAt int64
+	// RecoveryChannelId pins a §5.3 rule 7c takeover dispatch to the
+	// record's persisted original channel: a DISPATCHING record whose
+	// channel has no proven deterministic rejection is result-unknown, and
+	// recovery must replay on the original worker (the only one that dedups
+	// the key). 0 means free dispatch.
+	RecoveryChannelId int
 }
 
 const (
@@ -486,8 +492,10 @@ func ResolveIdempotencyGate(ctx context.Context, userId int, idemKey, digest str
 			}
 			return &IdempotencyGateOutcome{Record: reset, Action: IdempotencyActionDispatch, LeaseExpireAt: leaseExpireAt}, nil
 		}
-		if record.HasActiveLease(now) && record.OwnerToken != IdempotencyOwnerToken {
-			// §5.3 rule 2: only an active owner lease produces 409.
+		if record.HasActiveLease(now) {
+			// §5.3 rule 2: an active owner lease produces 409 for every
+			// caller — including this process. Concurrent same-key requests
+			// must never both dispatch; only lease expiry allows takeover.
 			return &IdempotencyGateOutcome{Record: record, Action: IdempotencyActionInFlight}, nil
 		}
 		// No active lease (or expired): takeover. The epoch increments so
@@ -500,8 +508,29 @@ func ResolveIdempotencyGate(ctx context.Context, userId int, idemKey, digest str
 			// Someone else took the lease between load and takeover.
 			return &IdempotencyGateOutcome{Record: record, Action: IdempotencyActionInFlight}, nil
 		}
-		return &IdempotencyGateOutcome{Record: taken, Action: IdempotencyActionDispatch, LeaseExpireAt: leaseExpireAt}, nil
+		// §5.3 rule 7c: a DISPATCHING record whose persisted channel has no
+		// proven deterministic rejection is result-unknown; the takeover
+		// only grants recovery on that original channel, never free
+		// re-dispatch (a different worker would not dedup the key).
+		recoveryChannelId := 0
+		if taken.State == model.TaskIdempotencyStateDispatching && taken.ChannelId > 0 && !channelHasProvenRejection(taken) {
+			recoveryChannelId = taken.ChannelId
+		}
+		return &IdempotencyGateOutcome{Record: taken, Action: IdempotencyActionDispatch, LeaseExpireAt: leaseExpireAt, RecoveryChannelId: recoveryChannelId}, nil
 	}
+}
+
+// channelHasProvenRejection reports whether the record holds a deterministic
+// rejection attempt on its persisted channel — the only case where a
+// DISPATCHING record's outcome is known (rejected, no side effects) and free
+// re-dispatch stays safe (§5.3 rules 6-7).
+func channelHasProvenRejection(record *model.TaskIdempotencyRecord) bool {
+	for _, attempt := range record.Attempts {
+		if attempt.ChannelId == record.ChannelId && attempt.Outcome == model.TaskIdempotencyAttemptRejected {
+			return true
+		}
+	}
+	return false
 }
 
 // MarkIdempotencyDispatching persists the selected channel on the record
@@ -873,6 +902,12 @@ func AdjudicateIdempotencyRecord(ctx context.Context, record *model.TaskIdempote
 		// verification must have produced evidence.
 		if strings.TrimSpace(evidence) == "" {
 			return errors.New("option (iii) requires verification evidence from the original channel")
+		}
+		// Keep the record in the adjudication queue carrying the
+		// verification note; the terminal option ((i)/(ii)/(iv)) follows
+		// from the evidence.
+		if _, err := record.MarkAwaitingAdjudication(option, int64(adminUserId)); err != nil {
+			return err
 		}
 		return nil
 	default:

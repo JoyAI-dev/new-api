@@ -101,4 +101,8 @@ const (
 	// at record insert time; relay uses it as the task's public id so a
 	// replayed submission resolves to the same task view.
 	ContextKeyIdempotencyPublicRequestID ContextKey = "idempotency_public_request_id"
+	// ContextKeyIdempotencyRecoveryChannelId pins a §5.3 rule 7c takeover to
+	// the record's persisted original channel (0 = free dispatch). Recovery
+	// replays on the original worker only — it is the one that dedups the key.
+	ContextKeyIdempotencyRecoveryChannelId ContextKey = "idempotency_recovery_channel_id"
 )

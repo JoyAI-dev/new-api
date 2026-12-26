@@ -140,6 +140,9 @@ func sweepTimedOutTasks(ctx context.Context) {
 		if !isLegacy && task.Quota != 0 {
 			RefundTaskQuota(ctx, task, reason)
 		}
+		// §5.3: settle the idempotency record with the timeout terminal
+		// snapshot (no-op when the task has no record).
+		SettleIdempotencyRecordForTask(ctx, task)
 		reportFinalTask(task)
 	}
 
@@ -711,6 +714,9 @@ func finalizeTerminalTask(ctx context.Context, adaptor TaskPollingAdaptor, task 
 	if task.Status == model.TaskStatusFailure && !billingSettled && task.Quota != 0 {
 		RefundTaskQuota(ctx, task, task.FailReason)
 	}
+	// §5.3: settle the idempotency record with the terminal snapshot (no-op
+	// when the task has no record; the first settle wins).
+	SettleIdempotencyRecordForTask(ctx, task)
 	reportFinalTask(task)
 }
 

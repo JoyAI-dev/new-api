@@ -61,6 +61,9 @@ func TaskIdempotencyGate() gin.HandlerFunc {
 		case service.IdempotencyActionDispatch:
 			common.SetContextKey(c, constant.ContextKeyIdempotencyRecord, outcome.Record)
 			common.SetContextKey(c, constant.ContextKeyIdempotencyPublicRequestID, outcome.Record.PublicRequestID)
+			if outcome.RecoveryChannelId > 0 {
+				common.SetContextKey(c, constant.ContextKeyIdempotencyRecoveryChannelId, outcome.RecoveryChannelId)
+			}
 			c.Next()
 		case service.IdempotencyActionReplayTask:
 			writeTaskView(c, outcome.Task)

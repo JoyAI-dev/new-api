@@ -329,6 +329,17 @@ func SetApiRouter(router *gin.Engine) {
 		}
 		handlePermissionRoute(apiRouter.Group("", middleware.DisableCache(), middleware.AdminAuth()), http.MethodGet, "/audit", authz.AuditRead, controller.GetAuditLogs)
 		apiRouter.GET("/audit/self", middleware.DisableCache(), middleware.UserAuth(), controller.GetAuditLogs)
+
+		// §5.3 rule 8 admin adjudication of result-unknown idempotency
+		// records: list, verify-on-original-channel, and adjudicate.
+		taskIdempotencyRoute := apiRouter.Group("/task_idempotency")
+		taskIdempotencyRoute.Use(middleware.AdminAuth())
+		{
+			taskIdempotencyRoute.GET("/records", controller.ListIdempotencyRecords)
+			taskIdempotencyRoute.GET("/records/:id/verify", controller.VerifyIdempotencyRecordHandler)
+			taskIdempotencyRoute.POST("/records/:id/adjudicate", controller.AdjudicateIdempotencyRecordHandler)
+		}
+
 		logRoute := apiRouter.Group("/log")
 		logRoute.GET("/", middleware.AdminAuth(), controller.GetAllLogs)
 		logRoute.GET("/stat", middleware.AdminAuth(), controller.GetLogsStat)

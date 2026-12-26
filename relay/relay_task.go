@@ -281,7 +281,14 @@ func RelayTaskSubmit(c *gin.Context, info *relaycommon.RelayInfo) (*TaskSubmitRe
 	// buildSubmitRequest runs during validation and the unreleased plugin
 	// contract exposes this host-generated id to that hook.
 	if info.PublicTaskID == "" {
-		info.PublicTaskID = model.GenerateTaskID()
+		// When the idempotency gate admitted this submission, reuse the
+		// record's stable public request id so the task row, the record's
+		// task binding and key recovery all resolve the same identifier.
+		if publicID := common.GetContextKeyString(c, constant.ContextKeyIdempotencyPublicRequestID); publicID != "" {
+			info.PublicTaskID = publicID
+		} else {
+			info.PublicTaskID = model.GenerateTaskID()
+		}
 	}
 	adaptor.Init(info)
 	// Plugin submit hooks run during ValidateRequestAndSetAction and cache the
