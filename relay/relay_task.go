@@ -490,6 +490,16 @@ func RelayTaskSubmit(c *gin.Context, info *relaycommon.RelayInfo) (*TaskSubmitRe
 				noteTaskQuotaClamp(info, settlement.Clamp)
 			}
 		}
+	} else if parsed.Immediate != nil && parsed.Immediate.Status == model.TaskStatusSuccess && len(parsed.Immediate.UsageFacts) > 0 && service.IsPerUnitModel(info.OriginModelName) {
+		// Per-unit models with an immediate result settle from
+		// extractUsageOnComplete facts against ModelPrice here; the
+		// persisted task is marked PerUnitBilling so polling never
+		// charges again (ledger key is unique per task).
+		if quota, _, _, err := service.ComputePerUnitQuotaForModel(info.OriginModelName, parsed.Immediate.UsageFacts, info.PriceData.GroupRatioInfo.GroupRatio); err != nil {
+			logger.LogWarn(c, common.LogText("task immediate per-unit settlement failed; retaining reserved quota: %v", err))
+		} else {
+			finalQuota = quota
+		}
 	} else {
 		if adjustedRatios := adaptor.AdjustBillingOnSubmit(info, parsed.TaskData); len(adjustedRatios) > 0 {
 			if adjustedQuota, ok := recalcQuotaFromRatios(info, adjustedRatios); ok {

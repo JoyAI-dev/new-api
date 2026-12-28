@@ -830,12 +830,20 @@ func executeTaskSubmissionWith(
 
 	stage = "insert"
 	task := model.InitTask(result.Platform, relayInfo)
+	// Acceptance-time channel binding: public task ID -> channel + queue
+	// + upstream ID + submitter, persisted with the task row so later
+	// query/download routes by this binding and verifies ownership.
 	task.PrivateData.Execution = service.TaskExecutionSnapshotFromContext(c)
-	task.PrivateData.UpstreamTaskID = result.UpstreamTaskID
+	if relayInfo.ChannelMeta != nil {
+		model.BindTaskChannelBinding(task, relayInfo.ChannelMeta.ChannelId, relayInfo.ChannelMeta.ChannelBaseUrl, result.UpstreamTaskID, relayInfo.UserId)
+	} else {
+		model.BindTaskChannelBinding(task, relayInfo.ChannelId, relayInfo.ChannelBaseUrl, result.UpstreamTaskID, relayInfo.UserId)
+	}
 	task.PrivateData.BillingSource = relayInfo.BillingSource
 	task.PrivateData.SubscriptionId = relayInfo.SubscriptionId
 	task.PrivateData.TokenId = relayInfo.TokenId
 	task.PrivateData.NodeName = common.NodeName
+	perUnitKind, isPerUnit := service.PerUnitKindForModel(relayInfo.OriginModelName)
 	task.PrivateData.BillingContext = &model.TaskBillingContext{
 		ModelPrice:      relayInfo.PriceData.ModelPrice,
 		GroupRatio:      relayInfo.PriceData.GroupRatioInfo.GroupRatio,
@@ -844,6 +852,8 @@ func executeTaskSubmissionWith(
 		OriginModelName: relayInfo.OriginModelName,
 		PerCallBilling:  common.StringsContains(constant.TaskPricePatches, relayInfo.OriginModelName) || relayInfo.PriceData.UsePrice,
 		TieredSnapshot:  relayInfo.TieredBillingSnapshot,
+		PerUnitBilling:  isPerUnit,
+		UnitKind:        perUnitKind,
 	}
 	task.Quota = result.Quota
 	task.Data = result.TaskData

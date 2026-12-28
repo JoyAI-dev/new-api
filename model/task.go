@@ -140,6 +140,13 @@ type TaskPrivateData struct {
 	// CredentialAccount is the account of the plugin credential that
 	// submitted the task, which polls the task and fetches its content.
 	CredentialAccount string `json:"credential_account,omitempty"`
+	// QueueURL is the queue/base address bound to this task at acceptance
+	// (the submitting channel's BaseURL). Retrieval routes by the persisted
+	// ChannelId/QueueURL/UpstreamTaskID below, never by re-selecting a
+	// channel from the model name, so a task stays queryable after a
+	// channel cutover and two queues returning the same upstream ID do
+	// not collide.
+	QueueURL string `json:"queue_url,omitempty"`
 	// RequestPlugins is set when a request plugin instance may report the
 	// task: the task reports once, at its final state.
 	RequestPlugins *TaskRequestPlugins `json:"request_plugins,omitempty"`
@@ -197,6 +204,41 @@ type TaskBillingContext struct {
 	OriginModelName string                       `json:"origin_model_name,omitempty"` // 模型名称，必须为OriginModelName
 	PerCallBilling  bool                         `json:"per_call_billing,omitempty"`  // 按次计费：跳过轮询阶段的差额结算
 	TieredSnapshot  *billingexpr.BillingSnapshot `json:"tiered_snapshot,omitempty"`
+	// PerUnitBilling marks JoySort per-unit models (images, video, 3D,
+	// ASR, TTS, dictate-polish): on completion the host settles from
+	// extractUsageOnComplete facts against ModelPrice, once, via the
+	// TaskSettlement ledger.
+	PerUnitBilling bool   `json:"per_unit_billing,omitempty"`
+	UnitKind       string `json:"unit_kind,omitempty"` // image_count | seconds | audio_seconds | characters | once
+}
+
+// BindTaskChannelBinding persists the acceptance-time channel binding:
+// public task ID (TaskID) -> channel + queue + upstream ID + submitter
+// (UserId, already set at construction). Callers must invoke it before the
+// task row is inserted so the binding is durable from acceptance.
+func BindTaskChannelBinding(task *Task, channelID int, queueURL, upstreamTaskID string, submitterUserID int) {
+	if task == nil {
+		return
+	}
+	if channelID > 0 {
+		task.ChannelId = channelID
+	}
+	if queueURL != "" {
+		task.PrivateData.QueueURL = queueURL
+	}
+	if upstreamTaskID != "" {
+		task.PrivateData.UpstreamTaskID = upstreamTaskID
+	}
+	if submitterUserID > 0 {
+		task.UserId = submitterUserID
+	}
+}
+
+// VerifyTaskSubmitter reports whether userID is the task's submitter.
+// Retrieval and download paths must use it (via GetByTaskId, which is
+// already submitter-scoped) instead of resolving a task by public ID alone.
+func VerifyTaskSubmitter(task *Task, userID int) bool {
+	return task != nil && userID > 0 && task.UserId == userID
 }
 
 // ResultRetrievable reports whether retrieval surfaces (native query routes,

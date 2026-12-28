@@ -778,6 +778,18 @@ func truncateBase64(s string) string {
 //
 // 表达式求值失败会保留预扣额度，因此也视为已接管，避免错误全退。
 func settleTaskBillingOnComplete(ctx context.Context, adaptor TaskPollingAdaptor, task *model.Task, taskResult *relaycommon.TaskInfo) bool {
+	// JoySort per-unit models: settle from extractUsageOnComplete facts
+	// against ModelPrice, once, via the TaskSettlement ledger. Failure
+	// tasks fall through to the full refund below.
+	if bc := task.PrivateData.BillingContext; bc != nil && bc.PerUnitBilling {
+		if task.Status == model.TaskStatusFailure {
+			return false
+		}
+		if _, err := SettlePerUnitTaskOnComplete(ctx, task, taskResult.UsageFacts); err != nil {
+			logger.LogWarn(ctx, common.LogText("task %s per-unit settlement failed, keeping the pre-consumed quota: %v", task.TaskID, err))
+		}
+		return true
+	}
 	if bc := task.PrivateData.BillingContext; bc != nil && bc.TieredSnapshot != nil {
 		// 用量表达式结算只适用于成功任务；失败任务由调用方全额退款。
 		if task.Status == model.TaskStatusFailure {

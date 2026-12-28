@@ -62,6 +62,7 @@ func TestMain(m *testing.M) {
 		&model.SystemTask{},
 		&model.SystemTaskLock{},
 		&model.TaskIdempotencyRecord{},
+		&model.TaskSettlement{},
 	); err != nil {
 		panic("failed to migrate: " + err.Error())
 	}
@@ -144,6 +145,7 @@ func TestWaitBillingRefundsJoinsBalanceChanges(t *testing.T) {
 func truncate(t *testing.T) {
 	t.Helper()
 	t.Cleanup(func() {
+		model.DB.Exec("DELETE FROM task_settlements")
 		model.DB.Exec("DELETE FROM tasks")
 		model.DB.Exec("DELETE FROM users")
 		model.DB.Exec("DELETE FROM tokens")
