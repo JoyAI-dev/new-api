@@ -584,7 +584,7 @@ func doRequest(c *gin.Context, req *http.Request, info *common.RelayInfo) (*http
 		// 500. Surface 503 + Retry-After so callers back off and the
 		// relay layer refunds the pre-consumed quota instead of retrying
 		// a dead host. Client cancellations keep their original error.
-		if info != nil && info.ChannelMeta != nil && info.ChannelType == appconstant.ChannelTypeOpenAI && IsUpstreamConnectionError(err) {
+		if info != nil && info.ChannelMeta != nil && (info.ChannelType == appconstant.ChannelTypeOpenAI || info.ChannelType == appconstant.ChannelTypeTaskPlugin) && IsUpstreamConnectionError(err) {
 			c.Header("Retry-After", "60")
 			return nil, types.NewErrorWithStatusCode(err, types.ErrorCodeDoRequestFailed, http.StatusServiceUnavailable,
 				types.ErrOptionWithHideErrMsg("upstream error: do request failed"), types.ErrOptionWithSkipRetry())

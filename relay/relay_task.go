@@ -29,6 +29,7 @@ import (
 	"github.com/QuantumNous/new-api/service"
 	"github.com/QuantumNous/new-api/setting/billing_setting"
 	"github.com/QuantumNous/new-api/types"
+	relaykittypes "github.com/QuantumNous/new-api/relaykit/types"
 	"github.com/gin-gonic/gin"
 )
 
@@ -443,6 +444,17 @@ func RelayTaskSubmit(c *gin.Context, info *relaycommon.RelayInfo) (*TaskSubmitRe
 	// 9. 发送请求
 	resp, err := adaptor.DoRequest(c, info, requestBody)
 	if err != nil {
+		var apiErr *relaykittypes.NewAPIError
+		if errors.As(err, &apiErr) && apiErr.StatusCode == http.StatusServiceUnavailable {
+			return nil, service.TaskErrorWrapper(err, "upstream_unavailable", http.StatusServiceUnavailable, common.UpstreamAddresses(c)...)
+		}
+		if channel.IsUpstreamConnectionError(err) {
+			// Upstream unreachable (connection refused/timeout): the worker
+			// is down, not a server bug. Surface 503 + Retry-After so callers
+			// back off; pre-charge refund is handled by the relay path.
+			c.Header("Retry-After", "60")
+			return nil, service.TaskErrorWrapper(err, "upstream_unavailable", http.StatusServiceUnavailable, common.UpstreamAddresses(c)...)
+		}
 		return nil, service.TaskErrorWrapper(err, "do_request_failed", http.StatusInternalServerError, common.UpstreamAddresses(c)...)
 	}
 	if resp == nil {

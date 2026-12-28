@@ -152,7 +152,36 @@ def load_catalog(path: str | None) -> list[tuple]:
     converted = []
     for m in rows:
         pricing = m.get("pricing", {})
-        kind = pricing.get("mode", "price")
+        kind = pricing.get("mode", pricing.get("unit", "price"))
+        if kind == "per-1M" or kind == "token":
+            converted.append((
+                m["name"], m.get("vendor", "JoySort"), m.get("channel_type", 1),
+                m.get("upstream_address", ""), m.get("plugin"), m.get("queue_submit_model"),
+                m.get("endpoints", []), ",".join(m.get("tags", []) or []), m.get("icon", ""),
+                m.get("description", ""),
+                ("token", pricing["prompt_usd"], pricing["completion_usd"],
+                 pricing.get("cache_ratio")),
+            ))
+            continue
+        if kind == "per-second" or kind == "video":
+            converted.append((
+                m["name"], m.get("vendor", "JoySort"), m.get("channel_type", 61),
+                m.get("queue_address", ""), m.get("plugin"), m.get("queue_submit_model"),
+                m.get("endpoints", []), ",".join(m.get("tags", []) or []), m.get("icon", ""),
+                m.get("description", ""),
+                ("video", pricing.get("tiers", {m.get("name", ""): pricing.get("usd_per_second", pricing.get("price_usd", 0))})),
+            ))
+            continue
+        if kind in ("per-image", "per-minute", "per-char", "per-once"):
+            usd = pricing.get("usd", pricing.get("price_usd", pricing.get("usd_per_unit", 0)))
+            converted.append((
+                m["name"], m.get("vendor", "JoySort"), m.get("channel_type", 61),
+                m.get("queue_address") or m.get("upstream_address", ""), m.get("plugin"), m.get("queue_submit_model"),
+                m.get("endpoints", []), ",".join(m.get("tags", []) or []), m.get("icon", ""),
+                m.get("description", ""),
+                ("price", usd),
+            ))
+            continue
         if kind == "token":
             converted.append((
                 m["name"], m.get("vendor", "JoySort"), m.get("type", 1),
