@@ -5,6 +5,7 @@ import (
 	"encoding/binary"
 	"fmt"
 	"io"
+	"math"
 	"strings"
 
 	"github.com/abema/go-mp4"
@@ -39,7 +40,7 @@ func GetAudioDuration(ctx context.Context, f io.ReadSeeker, ext string) (duratio
 		}
 	case ".aiff", ".aif", ".aifc":
 		duration, err = getAIFFDuration(f)
-	case ".webm":
+	case ".webm", ".weba":
 		duration, err = getWebMDuration(f)
 	case ".aac":
 		duration, err = getAACDuration(f)
@@ -274,39 +275,289 @@ func getAIFFDuration(r io.ReadSeeker) (float64, error) {
 	return d.Seconds(), nil
 }
 
-// getWebMDuration 解析 WebM 文件以获取时长。
-// WebM 使用 Matroska 容器格式
+// WebM / Matroska EBML element IDs used for duration parsing.
+const (
+	ebmlIDHeader        = 0x1A45DFA3
+	ebmlIDSegment       = 0x18538067
+	ebmlIDSeekHead      = 0x114D9B74
+	ebmlIDInfo          = 0x1549A966
+	ebmlIDTracks        = 0x1654AE6B
+	ebmlIDCluster       = 0x1F43B675
+	ebmlIDCues          = 0x1C53BB6B
+	ebmlIDTags          = 0x1254C367
+	ebmlIDTimecodeScale = 0x2AD7B1
+	ebmlIDDuration      = 0x4489
+	ebmlIDTimecode      = 0xE7
+	ebmlIDBlockGroup    = 0xA0
+	ebmlIDBlock         = 0xA1
+	ebmlIDSimpleBlock   = 0xA3
+)
+
+// ebmlReader walks an in-memory EBML byte stream.
+type ebmlReader struct {
+	b   []byte
+	pos int
+}
+
+// readVint reads an EBML variable-length integer. keepMarker preserves the
+// leading length-marker bit (element IDs); otherwise it is stripped (sizes and
+// track numbers). unknown reports an all-ones size (live streams use it for
+// Segment/Cluster).
+func (e *ebmlReader) readVint(keepMarker bool) (value uint64, unknown bool, ok bool) {
+	if e.pos >= len(e.b) {
+		return 0, false, false
+	}
+	b0 := e.b[e.pos]
+	if b0 == 0 {
+		return 0, false, false
+	}
+	width := 1
+	mask := byte(0x80)
+	for width <= 8 && b0&mask == 0 {
+		mask >>= 1
+		width++
+	}
+	if width > 8 || e.pos+width > len(e.b) {
+		return 0, false, false
+	}
+	v := uint64(b0)
+	if !keepMarker {
+		v &^= uint64(mask)
+	}
+	for i := 1; i < width; i++ {
+		v = v<<8 | uint64(e.b[e.pos+i])
+	}
+	e.pos += width
+	if !keepMarker {
+		bits := uint(7 * width)
+		unknown = v == (uint64(1)<<bits)-1
+	}
+	return v, unknown, true
+}
+
+func ebmlUint(b []byte) uint64 {
+	var v uint64
+	for _, c := range b {
+		v = v<<8 | uint64(c)
+	}
+	return v
+}
+
+func ebmlFloat(b []byte) float64 {
+	switch len(b) {
+	case 4:
+		return float64(math.Float32frombits(binary.BigEndian.Uint32(b)))
+	case 8:
+		return math.Float64frombits(binary.BigEndian.Uint64(b))
+	}
+	return 0
+}
+
+func isWebMTopLevelID(id uint64) bool {
+	switch id {
+	case ebmlIDSeekHead, ebmlIDInfo, ebmlIDTracks, ebmlIDCluster, ebmlIDCues, ebmlIDTags:
+		return true
+	}
+	return false
+}
+
+// blockTimestamp parses a (Simple)Block payload header and returns the block's
+// relative timecode in timecode units.
+func blockTimestamp(payload []byte) (float64, bool) {
+	if len(payload) < 4 {
+		return 0, false
+	}
+	r := &ebmlReader{b: payload}
+	if _, _, ok := r.readVint(false); !ok { // track number
+		return 0, false
+	}
+	if r.pos+2 > len(payload) {
+		return 0, false
+	}
+	rel := int16(binary.BigEndian.Uint16(payload[r.pos : r.pos+2]))
+	return float64(rel), true
+}
+
+// parseWebMDuration returns the media duration in seconds by walking the EBML
+// tree: Info.Duration when present, otherwise the timestamps of the blocks in
+// the clusters (MediaRecorder writes live WebM without a Duration element).
+func parseWebMDuration(data []byte) (float64, bool) {
+	e := &ebmlReader{b: data}
+	id, _, ok := e.readVint(true)
+	if !ok || id != ebmlIDHeader {
+		return 0, false
+	}
+	size, unknown, ok := e.readVint(false)
+	if !ok || unknown || e.pos+int(size) > len(data) {
+		return 0, false
+	}
+	e.pos += int(size)
+
+	id, _, ok = e.readVint(true)
+	if !ok || id != ebmlIDSegment {
+		return 0, false
+	}
+	if _, _, ok = e.readVint(false); !ok { // segment size (may be unknown)
+		return 0, false
+	}
+
+	var scale uint64 = 1000000 // nanoseconds per timecode unit (default 1 ms)
+	var duration float64
+	haveDuration := false
+	var maxTS, prevTS float64
+	haveBlock := false
+
+	recordTS := func(ts float64) {
+		if haveBlock {
+			prevTS = maxTS
+		}
+		if !haveBlock || ts > maxTS {
+			maxTS = ts
+		}
+		haveBlock = true
+	}
+
+	for e.pos < len(data) {
+		id, _, ok := e.readVint(true)
+		if !ok {
+			break
+		}
+		size, unknown, ok := e.readVint(false)
+		if !ok {
+			break
+		}
+		switch id {
+		case ebmlIDInfo:
+			if unknown || e.pos+int(size) > len(data) {
+				return 0, false
+			}
+			sub := &ebmlReader{b: data[:e.pos+int(size)], pos: e.pos}
+			for sub.pos < len(sub.b) {
+				sid, _, ok := sub.readVint(true)
+				if !ok {
+					break
+				}
+				ssz, sunk, ok := sub.readVint(false)
+				if !ok || sunk || sub.pos+int(ssz) > len(sub.b) {
+					break
+				}
+				payload := sub.b[sub.pos : sub.pos+int(ssz)]
+				switch sid {
+				case ebmlIDTimecodeScale:
+					if v := ebmlUint(payload); v > 0 {
+						scale = v
+					}
+				case ebmlIDDuration:
+					if d := ebmlFloat(payload); d > 0 {
+						duration = d
+						haveDuration = true
+					}
+				}
+				sub.pos += int(ssz)
+			}
+			e.pos += int(size)
+			if haveDuration {
+				return duration * float64(scale) / 1e9, true
+			}
+		case ebmlIDCluster:
+			end := len(data)
+			if !unknown {
+				end = e.pos + int(size)
+				if end > len(data) {
+					end = len(data)
+				}
+			}
+			var clusterTC float64
+			sub := &ebmlReader{b: data[:end], pos: e.pos}
+			for sub.pos < end {
+				start := sub.pos
+				sid, _, ok := sub.readVint(true)
+				if !ok {
+					break
+				}
+				if unknown && isWebMTopLevelID(sid) {
+					e.pos = start // hand the top-level element back to the outer loop
+					break
+				}
+				ssz, sunk, ok := sub.readVint(false)
+				if !ok || sunk || sub.pos+int(ssz) > end {
+					break
+				}
+				payload := sub.b[sub.pos : sub.pos+int(ssz)]
+				switch sid {
+				case ebmlIDTimecode:
+					clusterTC = float64(ebmlUint(payload))
+				case ebmlIDSimpleBlock:
+					if rel, ok := blockTimestamp(payload); ok {
+						recordTS(clusterTC + rel)
+					}
+				case ebmlIDBlockGroup:
+					grp := &ebmlReader{b: payload}
+					for grp.pos < len(payload) {
+						gid, _, ok := grp.readVint(true)
+						if !ok {
+							break
+						}
+						gsz, gsunk, ok := grp.readVint(false)
+						if !ok || gsunk || grp.pos+int(gsz) > len(payload) {
+							break
+						}
+						if gid == ebmlIDBlock {
+							if rel, ok := blockTimestamp(payload[grp.pos : grp.pos+int(gsz)]); ok {
+								recordTS(clusterTC + rel)
+							}
+						}
+						grp.pos += int(gsz)
+					}
+				}
+				sub.pos += int(ssz)
+			}
+			if sub.pos > e.pos {
+				e.pos = sub.pos
+			}
+		default:
+			if unknown {
+				return 0, false // cannot skip an unknown-size element we do not understand
+			}
+			e.pos += int(size)
+			if e.pos > len(data) {
+				return 0, false
+			}
+		}
+	}
+
+	if haveBlock {
+		lastDelta := maxTS - prevTS
+		if lastDelta <= 0 || lastDelta > 1000 { // clamp: unknown last frame duration
+			lastDelta = 20 // typical Opus frame (ms)
+		}
+		return (maxTS + lastDelta) * float64(scale) / 1e9, true
+	}
+	return 0, false
+}
+
+// getWebMDuration 解析 WebM 文件以获取时长（秒）。
+// 优先读 Info.Duration；Chrome MediaRecorder 的实时 WebM 没有 Duration，
+// 退而按 Cluster 内 Block 时间戳推算；最后按码率估算兜底并打日志。
 func getWebMDuration(r io.ReadSeeker) (float64, error) {
 	if _, err := r.Seek(0, io.SeekStart); err != nil {
 		return 0, errors.Wrap(err, "failed to seek webm file")
 	}
-
-	// WebM/Matroska 文件的解析比较复杂
-	// 这里提供一个简化的实现，读取 EBML 头部
-	// 对于完整的 WebM 解析，可能需要使用专门的库
-
-	// 简单实现：查找 Duration 元素
-	// WebM Duration 的 Element ID 是 0x4489
-	// 这是一个简化版本，可能不适用于所有 WebM 文件
-	buf := make([]byte, 8192)
-	n, err := r.Read(buf)
-	if err != nil && err != io.EOF {
+	data, err := io.ReadAll(io.LimitReader(r, 256<<20))
+	if err != nil {
 		return 0, errors.Wrap(err, "failed to read webm file")
 	}
-
-	// 尝试查找 Duration 元素（这是一个简化的方法）
-	// 实际的 WebM 解析需要完整的 EBML 解析器
-	// 这里返回错误，建议使用专门的库
-	if n > 0 {
-		// 检查 EBML 标识
-		if len(buf) >= 4 && binary.BigEndian.Uint32(buf[0:4]) == 0x1A45DFA3 {
-			// 这是一个有效的 EBML 文件
-			// 但完整解析需要更复杂的逻辑
-			return 0, errors.New("webm duration parsing requires full EBML parser (consider using ffprobe for webm files)")
-		}
+	if len(data) >= 4 && binary.BigEndian.Uint32(data[0:4]) != ebmlIDHeader {
+		return 0, errors.New("failed to parse webm file: missing EBML header")
 	}
-
-	return 0, errors.New("failed to parse webm file")
+	if d, ok := parseWebMDuration(data); ok && d > 0 {
+		return d, nil
+	}
+	// Fallback: estimate from size at a nominal Opus bitrate (64 kbps).
+	// Only reached for malformed or exotic WebM files.
+	est := float64(len(data)) * 8 / 64000
+	SysLog(LogText("getWebMDuration: EBML parse failed, estimating from size: %d bytes -> %.2fs", len(data), est))
+	return est, nil
 }
 
 // getAACDuration 解析 AAC (ADTS格式) 文件以获取时长。
