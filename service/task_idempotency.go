@@ -22,6 +22,7 @@ import (
 	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/logger"
 	"github.com/QuantumNous/new-api/model"
+	pluginruntime "github.com/QuantumNous/new-api/pkg/jsplugin"
 	"github.com/gin-gonic/gin"
 )
 
@@ -1093,11 +1094,20 @@ func IsWorkerGatewayChannel(channel *model.Channel) bool {
 // job: the record stays unaccepted (PENDING) and the submission is
 // retryable. The upload is idempotent (content-addressed PUT), so retries
 // and multi-attempt dispatches never double-store.
+//
+// Protocol-middleware submissions (e.g. openai_image /v1/images/edits) are
+// decoded into a RouteRequestContext before dispatch and their request
+// body is normalized, so the live Content-Type may no longer be
+// multipart. When the middleware recorded file descriptors on the
+// context, the original multipart bytes are still in body storage (the
+// first parse saved the original Content-Type), so the parts are
+// re-parsed from there and only the decoded file fields are uploaded.
 func EnsureWorkerRefs(c *gin.Context, channel *model.Channel) error {
 	if channel == nil || !IsWorkerGatewayChannel(channel) {
 		return nil
 	}
-	if !strings.Contains(c.GetHeader("Content-Type"), "multipart/form-data") {
+	decodedFields := protocolDecodedRefFields(c)
+	if !strings.Contains(c.GetHeader("Content-Type"), "multipart/form-data") && len(decodedFields) == 0 {
 		return nil
 	}
 	form, err := common.ParseMultipartFormReusable(c)
@@ -1111,8 +1121,49 @@ func EnsureWorkerRefs(c *gin.Context, channel *model.Channel) error {
 		bearer = keys[0]
 	}
 	client := &WorkerJobClient{BaseURL: channel.GetBaseURL(), Bearer: bearer}
-	ctx := c.Request.Context()
+	return uploadWorkerRefParts(c.Request.Context(), client, form, decodedFields)
+}
+
+// protocolDecodedRefFields returns the set of multipart file fields the
+// task-plugin protocol middleware decoded for this request, or nil when
+// the request did not go through protocol decoding. It reads the
+// RouteRequestContext the middleware stores on the gin context (the
+// ProtocolRequestContext embeds the same value when present).
+func protocolDecodedRefFields(c *gin.Context) map[string]bool {
+	var files []map[string]any
+	if value, exists := c.Get(pluginruntime.ContextKeyRouteRequest); exists {
+		if rc, ok := value.(pluginruntime.RouteRequestContext); ok {
+			files = rc.Files
+		}
+	}
+	if len(files) == 0 {
+		if value, exists := c.Get(pluginruntime.ContextKeyProtocolRequest); exists {
+			if pc, ok := value.(pluginruntime.ProtocolRequestContext); ok {
+				files = pc.RouteRequestContext.Files
+			}
+		}
+	}
+	if len(files) == 0 {
+		return nil
+	}
+	fields := make(map[string]bool, len(files))
+	for _, file := range files {
+		if field, ok := file["field"].(string); ok && field != "" {
+			fields[field] = true
+		}
+	}
+	return fields
+}
+
+// uploadWorkerRefParts PUTs each reference file part in form to the
+// worker refs store, in workerRefFields order. When decodedFields is
+// non-empty (protocol-decoded submission), only fields the middleware
+// decoded are uploaded; otherwise every workerRefFields part is.
+func uploadWorkerRefParts(ctx context.Context, client *WorkerJobClient, form *multipart.Form, decodedFields map[string]bool) error {
 	for _, field := range workerRefFields {
+		if len(decodedFields) > 0 && !decodedFields[field] {
+			continue
+		}
 		for _, header := range form.File[field] {
 			file, openErr := header.Open()
 			if openErr != nil {
