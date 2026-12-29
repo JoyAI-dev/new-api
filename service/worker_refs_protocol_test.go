@@ -190,6 +190,29 @@ func TestEnsureWorkerRefsDirectMultipartUnchanged(t *testing.T) {
 	assert.Equal(t, []string{"PUT /agent/v1/refs/" + sha}, recorder.order)
 }
 
+// TestEnsureWorkerRefsPartialContextChannel: protocol routes select the
+// channel before dispatch, so EnsureWorkerRefs may receive a partial
+// context channel (Id only, no settings/key/base URL). It must load the
+// stored row to detect the worker channel and upload with its key.
+func TestEnsureWorkerRefsPartialContextChannel(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	recorder := &workerRefsRecorder{}
+	server := httptest.NewServer(recorder)
+	defer server.Close()
+
+	full := workerChannel(t, server.URL)
+	require.NoError(t, model.DB.Create(full).Error)
+
+	fileBytes := []byte("partial-channel-reference")
+	c, sha := imagesEditsContext(t, fileBytes, false)
+
+	require.NoError(t, EnsureWorkerRefs(c, &model.Channel{Id: full.Id}))
+	recorder.mu.Lock()
+	defer recorder.mu.Unlock()
+	assert.Equal(t, []string{"PUT /agent/v1/refs/" + sha}, recorder.order)
+	assert.Equal(t, "Bearer worker-secret-key", recorder.auths["PUT /agent/v1/refs/"+sha])
+}
+
 // TestEnsureWorkerRefsNonWorkerAndJSONNoOp: no upload for non-worker
 // channels or JSON submissions without decoded files.
 func TestEnsureWorkerRefsNonWorkerAndJSONNoOp(t *testing.T) {

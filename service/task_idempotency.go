@@ -1103,7 +1103,19 @@ func IsWorkerGatewayChannel(channel *model.Channel) bool {
 // first parse saved the original Content-Type), so the parts are
 // re-parsed from there and only the decoded file fields are uploaded.
 func EnsureWorkerRefs(c *gin.Context, channel *model.Channel) error {
-	if channel == nil || !IsWorkerGatewayChannel(channel) {
+	if channel == nil {
+		return nil
+	}
+	// A channel selected before dispatch (protocol-middleware routes run
+	// Distribute first) may arrive as a partial context channel carrying
+	// only Id/Type/Name — no settings, key or base URL. Worker detection
+	// and the upload client both need the stored row.
+	if channel.OtherSettings == "" && channel.Id > 0 {
+		if full, loadErr := model.GetChannelById(channel.Id, true); loadErr == nil && full != nil {
+			channel = full
+		}
+	}
+	if !IsWorkerGatewayChannel(channel) {
 		return nil
 	}
 	decodedFields := protocolDecodedRefFields(c)
