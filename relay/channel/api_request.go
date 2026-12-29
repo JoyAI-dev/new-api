@@ -1,9 +1,11 @@
 package channel
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
 	"slices"
@@ -577,6 +579,16 @@ func doRequest(c *gin.Context, req *http.Request, info *common.RelayInfo) (*http
 			reason = fmt.Sprintf("%s %s: %v", urlErr.Op, req.URL.Host, urlErr.Err)
 		}
 		logger.LogError(c, common2.LogText("do request failed: %s", reason))
+		// Type-1 (OpenAI-compatible) channels are direct upstreams: a
+		// connection refusal/timeout means the upstream is down, not a
+		// 500. Surface 503 + Retry-After so callers back off and the
+		// relay layer refunds the pre-consumed quota instead of retrying
+		// a dead host. Client cancellations keep their original error.
+		if info != nil && info.ChannelMeta != nil && (info.ChannelType == appconstant.ChannelTypeOpenAI || info.ChannelType == appconstant.ChannelTypeTaskPlugin) && IsUpstreamConnectionError(err) {
+			c.Header("Retry-After", "60")
+			return nil, types.NewErrorWithStatusCode(err, types.ErrorCodeDoRequestFailed, http.StatusServiceUnavailable,
+				types.ErrOptionWithHideErrMsg("upstream error: do request failed"), types.ErrOptionWithSkipRetry())
+		}
 		return nil, types.NewError(err, types.ErrorCodeDoRequestFailed, types.ErrOptionWithHideErrMsg("upstream error: do request failed"))
 	}
 	if resp == nil {
@@ -601,6 +613,35 @@ func doRequest(c *gin.Context, req *http.Request, info *common.RelayInfo) (*http
 	// make the transport drop the connection that carries the response.
 	_ = c.Request.Body.Close()
 	return resp, nil
+}
+
+// IsUpstreamConnectionError reports whether err is a transport-level
+// connection failure (refused, reset, timeout, unreachable host) rather
+// than an HTTP response or a client-side abort. Used to map type-1
+// upstream outages to 503 instead of 500.
+func IsUpstreamConnectionError(err error) bool {
+	if err == nil || errors.Is(err, context.Canceled) {
+		return false
+	}
+	var netErr net.Error
+	if errors.As(err, &netErr) && netErr.Timeout() {
+		return true
+	}
+	if errors.Is(err, context.DeadlineExceeded) {
+		return true
+	}
+	msg := strings.ToLower(err.Error())
+	for _, needle := range []string{
+		"connection refused", "connection reset", "no such host",
+		"network is unreachable", "no route to host", "host is unreachable",
+		"i/o timeout", "dial tcp", "dial udp", "connection aborted",
+		"broken pipe", "eof",
+	} {
+		if strings.Contains(msg, needle) {
+			return true
+		}
+	}
+	return false
 }
 
 func DoTaskApiRequest(a TaskAdaptor, c *gin.Context, info *common.RelayInfo, requestBody io.Reader) (*http.Response, error) {

@@ -358,6 +358,7 @@ func migrateDB() error {
 		&QuotaData{},
 		&Task{},
 		&TaskIdempotencyRecord{},
+		&TaskSettlement{},
 		&TaskPlugin{},
 		&Model{},
 		&Vendor{},

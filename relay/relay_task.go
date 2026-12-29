@@ -29,6 +29,7 @@ import (
 	"github.com/QuantumNous/new-api/service"
 	"github.com/QuantumNous/new-api/setting/billing_setting"
 	"github.com/QuantumNous/new-api/types"
+	relaykittypes "github.com/QuantumNous/new-api/relaykit/types"
 	"github.com/gin-gonic/gin"
 )
 
@@ -443,6 +444,17 @@ func RelayTaskSubmit(c *gin.Context, info *relaycommon.RelayInfo) (*TaskSubmitRe
 	// 9. 发送请求
 	resp, err := adaptor.DoRequest(c, info, requestBody)
 	if err != nil {
+		var apiErr *relaykittypes.NewAPIError
+		if errors.As(err, &apiErr) && apiErr.StatusCode == http.StatusServiceUnavailable {
+			return nil, service.TaskErrorWrapper(err, "upstream_unavailable", http.StatusServiceUnavailable, common.UpstreamAddresses(c)...)
+		}
+		if channel.IsUpstreamConnectionError(err) {
+			// Upstream unreachable (connection refused/timeout): the worker
+			// is down, not a server bug. Surface 503 + Retry-After so callers
+			// back off; pre-charge refund is handled by the relay path.
+			c.Header("Retry-After", "60")
+			return nil, service.TaskErrorWrapper(err, "upstream_unavailable", http.StatusServiceUnavailable, common.UpstreamAddresses(c)...)
+		}
 		return nil, service.TaskErrorWrapper(err, "do_request_failed", http.StatusInternalServerError, common.UpstreamAddresses(c)...)
 	}
 	if resp == nil {
@@ -489,6 +501,16 @@ func RelayTaskSubmit(c *gin.Context, info *relaycommon.RelayInfo) (*TaskSubmitRe
 				snap.EstimatedTier = settlement.MatchedTier
 				noteTaskQuotaClamp(info, settlement.Clamp)
 			}
+		}
+	} else if parsed.Immediate != nil && parsed.Immediate.Status == model.TaskStatusSuccess && len(parsed.Immediate.UsageFacts) > 0 && service.IsPerUnitModel(info.OriginModelName) {
+		// Per-unit models with an immediate result settle from
+		// extractUsageOnComplete facts against ModelPrice here; the
+		// persisted task is marked PerUnitBilling so polling never
+		// charges again (ledger key is unique per task).
+		if quota, _, _, err := service.ComputePerUnitQuotaForModel(info.OriginModelName, parsed.Immediate.UsageFacts, info.PriceData.GroupRatioInfo.GroupRatio); err != nil {
+			logger.LogWarn(c, common.LogText("task immediate per-unit settlement failed; retaining reserved quota: %v", err))
+		} else {
+			finalQuota = quota
 		}
 	} else {
 		if adjustedRatios := adaptor.AdjustBillingOnSubmit(info, parsed.TaskData); len(adjustedRatios) > 0 {
