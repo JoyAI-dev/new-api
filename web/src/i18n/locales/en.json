@@ -7847,6 +7847,12 @@
     "Zhipu": "Zhipu",
     "Zhipu GLM": "Zhipu GLM",
     "Zhipu V4": "Zhipu V4",
-    "Zoom": "Zoom"
+    "Zoom": "Zoom",
+    "Concurrency": "Concurrency",
+    "Active connections": "Active connections",
+    "In-flight": "In-flight",
+    "Successful requests": "Successful requests",
+    "Failed requests": "Failed requests",
+    "No concurrency data available": "No concurrency data available"
   }
 }

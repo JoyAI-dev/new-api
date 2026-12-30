@@ -53,6 +53,23 @@ export type PerformanceMetricsData = {
   }
 }
 
+export type ConcurrencyModel = {
+  model: string
+  in_flight: number
+  requests_success: number
+  requests_error: number
+  output_tokens_total: number
+}
+
+export type ConcurrencyData = {
+  success: boolean
+  message?: string
+  data: {
+    active_connections: number
+    models: ConcurrencyModel[]
+  }
+}
+
 export type SuccessRatePoint = { ts: number; success_rate: number }
 
 export type PerfModelSummary = {
