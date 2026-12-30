@@ -17,6 +17,7 @@ import (
 	"github.com/QuantumNous/new-api/middleware"
 	"github.com/QuantumNous/new-api/model"
 	pluginruntime "github.com/QuantumNous/new-api/pkg/jsplugin"
+	gatewaymetrics "github.com/QuantumNous/new-api/pkg/metrics"
 	perfmetrics "github.com/QuantumNous/new-api/pkg/perf_metrics"
 	"github.com/QuantumNous/new-api/relay"
 	"github.com/QuantumNous/new-api/relay/channel/task/taskcommon"
@@ -160,6 +161,15 @@ func Relay(c *gin.Context, relayFormat types.RelayFormat) {
 	}
 	relayInfo.SetRequestPluginIngress(ingressSteps, ingressRecord)
 
+	// Per-model in-flight: a real model label only when the distributor
+	// routed this request to a channel (ContextKeyChannelId, set in
+	// middleware.Distribute); otherwise the unresolved overflow bucket,
+	// so client-supplied model strings never become label values.
+	metricsLabel := gatewaymetrics.LabelFor(relayInfo.OriginModelName,
+		common.GetContextKeyInt(c, constant.ContextKeyChannelId) > 0)
+	gatewaymetrics.IncModelInFlight(metricsLabel)
+	defer gatewaymetrics.DecModelInFlight(metricsLabel)
+
 	defer func() {
 		recovered := recover()
 		resultErr := newAPIError
@@ -168,6 +178,15 @@ func Relay(c *gin.Context, relayFormat types.RelayFormat) {
 		}
 		if relayFormat != types.RelayFormatOpenAIRealtime {
 			perfmetrics.RecordRelayResult(c.Request.Context(), relayInfo, resultErr)
+			// Same completion point / skip semantics as RecordRelayResult:
+			// realtime handled above, ignored outcomes skipped here.
+			if outcome := perfmetrics.ClassifyRelayOutcome(c.Request.Context(), relayInfo, resultErr); outcome != perfmetrics.OutcomeIgnored {
+				if outcome == perfmetrics.OutcomeSuccess {
+					gatewaymetrics.RecordRequest(metricsLabel, "success", relayInfo.PerformanceOutputTokens)
+				} else {
+					gatewaymetrics.RecordRequest(metricsLabel, "error", relayInfo.PerformanceOutputTokens)
+				}
+			}
 		}
 		if recovered != nil {
 			panic(recovered)

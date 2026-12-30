@@ -16,6 +16,7 @@ import (
 	"github.com/QuantumNous/new-api/logger"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/pkg/jsplugin"
+	gatewaymetrics "github.com/QuantumNous/new-api/pkg/metrics"
 	relayconstant "github.com/QuantumNous/new-api/relay/constant"
 	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/relaykit/types"
@@ -76,6 +77,9 @@ func Distribute() func(c *gin.Context) {
 
 			if shouldSelectChannel {
 				if modelRequest.Model == "" {
+					// Never reaches controller.Relay: count it in the
+					// unresolved overflow bucket (see D4).
+					gatewaymetrics.RecordRequest(gatewaymetrics.Unresolved, "error", 0)
 					abortWithOpenAiMessage(c, http.StatusBadRequest, i18n.T(c, i18n.MsgDistributorModelNameRequired))
 					return
 				}
@@ -139,6 +143,9 @@ func Distribute() func(c *gin.Context) {
 				} else if selectErr.MessageID != "" {
 					message = i18n.T(c, selectErr.MessageID, selectErr.Params)
 				}
+				// Never reaches controller.Relay: count it in the
+				// unresolved overflow bucket (see D4).
+				gatewaymetrics.RecordRequest(gatewaymetrics.Unresolved, "error", 0)
 				abortWithOpenAiMessage(c, statusCode, message, errorCode)
 				return
 			}

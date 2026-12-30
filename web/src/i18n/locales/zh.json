@@ -7847,6 +7847,12 @@
     "Zhipu": "智谱",
     "Zhipu GLM": "智谱GLM",
     "Zhipu V4": "智谱 V4",
-    "Zoom": "缩放"
+    "Zoom": "缩放",
+    "Concurrency": "并发",
+    "Active connections": "活跃连接",
+    "In-flight": "进行中",
+    "Successful requests": "成功请求",
+    "Failed requests": "失败请求",
+    "No concurrency data available": "暂无并发数据"
   }
 }

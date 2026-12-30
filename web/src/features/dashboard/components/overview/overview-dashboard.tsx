@@ -66,6 +66,7 @@ import {
 import { AnnouncementsPanel } from './announcements-panel'
 import { ApiInfoPanel } from './api-info-panel'
 import { FAQPanel } from './faq-panel'
+import { ConcurrencyPanel } from './concurrency-panel'
 import { PerformanceHealthPanel } from './performance-health-panel'
 import { SummaryCards } from './summary-cards'
 import { UptimePanel } from './uptime-panel'
@@ -811,6 +812,11 @@ export function OverviewDashboard() {
                   {isAdmin && (
                     <CardStaggerItem className='lg:col-span-2'>
                       <PerformanceHealthPanel />
+                    </CardStaggerItem>
+                  )}
+                  {isAdmin && (
+                    <CardStaggerItem className='lg:col-span-2'>
+                      <ConcurrencyPanel />
                     </CardStaggerItem>
                   )}
                   {showApiInfoPanel && (
