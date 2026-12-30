@@ -26,6 +26,7 @@ import (
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/oauth"
 	"github.com/QuantumNous/new-api/pkg/jsplugin"
+	gatewaymetrics "github.com/QuantumNous/new-api/pkg/metrics"
 	perfmetrics "github.com/QuantumNous/new-api/pkg/perf_metrics"
 	"github.com/QuantumNous/new-api/pkg/wsmanager"
 	"github.com/QuantumNous/new-api/relay"
@@ -259,6 +260,23 @@ func main() {
 		}
 	}()
 
+	// Optional Prometheus metrics listener (default off). A bind failure is
+	// logged only; the main server above must keep serving regardless.
+	var metricsServer *http.Server
+	if common.GetEnvOrDefaultBool("NEWAPI_METRICS_ENABLED", false) {
+		if addr := os.Getenv("NEWAPI_METRICS_ADDR"); addr != "" {
+			metricsServer = gatewaymetrics.NewServer(addr)
+			common.SysLog(common.LogText("metrics enabled on %s", addr))
+			go func() {
+				if err := metricsServer.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
+					common.SysLog(common.LogText("metrics server failed: %s", err.Error()))
+				}
+			}()
+		} else {
+			common.SysLog(common.LogText("NEWAPI_METRICS_ENABLED is set but NEWAPI_METRICS_ADDR is empty; metrics listener disabled"))
+		}
+	}
+
 	time.Sleep(100 * time.Millisecond)
 
 	common.LogStartupSuccess(startTime, host, port)
@@ -275,6 +293,12 @@ func main() {
 	if err := srv.Shutdown(ctx); err != nil {
 		common.SysError(common.LogText("server forced to shutdown: %v", err))
 		_ = srv.Close()
+	}
+	if metricsServer != nil {
+		if err := metricsServer.Shutdown(ctx); err != nil {
+			common.SysError(common.LogText("metrics server forced to shutdown: %v", err))
+			_ = metricsServer.Close()
+		}
 	}
 	// After HTTP/SSE allow 15s for producers, 5s for submitted work,
 	// 30s for batch accounting and 5s for dashboard statistics.

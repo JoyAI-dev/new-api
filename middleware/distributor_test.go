@@ -15,6 +15,7 @@ import (
 	"github.com/QuantumNous/new-api/i18n"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/pkg/jsplugin"
+	gatewaymetrics "github.com/QuantumNous/new-api/pkg/metrics"
 	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/setting"
 	"github.com/QuantumNous/new-api/setting/model_setting"
@@ -618,4 +619,43 @@ func TestSharedEndpointRebindsToBoundNewAPIExtension(t *testing.T) {
 	require.Nil(t, SetupContextForSelectedChannel(c, channel, "task-model"))
 	assert.Equal(t, "alpha", c.GetString("task_plugin_key"), "the first bound candidate executes regardless of the earlier pin")
 	assert.Equal(t, "alpha", c.MustGet(jsplugin.ContextKeyPinnedEndpoint).(jsplugin.PinnedEndpoint).Plugin.Meta.Key)
+}
+
+func unresolvedErrorCount() int64 {
+	for _, s := range gatewaymetrics.Snapshot() {
+		if s.Model == gatewaymetrics.Unresolved {
+			return s.RequestsError
+		}
+	}
+	return 0
+}
+
+// Requests the distributor rejects (unknown model / no available channel)
+// never reach controller.Relay, so the distributor itself must count them
+// in the unresolved overflow bucket (D4).
+func TestDistributeRecordsUnresolvedOnChannelSelectionFailure(t *testing.T) {
+	require.NoError(t, i18n.Init())
+	gin.SetMode(gin.TestMode)
+	_ = setupChannelRoutingTestDB(t, "sqlite")
+	common.MemoryCacheEnabled = false // production default: cache off
+
+	router := gin.New()
+	router.POST("/v1/chat/completions", func(c *gin.Context) {
+		common.SetContextKey(c, constant.ContextKeyUsingGroup, "default")
+		common.SetContextKey(c, constant.ContextKeyUserGroup, "default")
+	}, Distribute(), func(c *gin.Context) {
+		t.Error("rejected requests must stop before the relay handler")
+		c.Status(http.StatusNoContent)
+	})
+
+	before := unresolvedErrorCount()
+	req := httptest.NewRequest(http.MethodPost, "/v1/chat/completions",
+		strings.NewReader(`{"model":"garbage-unknown-model-xyz"}`))
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Accept-Language", "en")
+	recorder := httptest.NewRecorder()
+	router.ServeHTTP(recorder, req)
+
+	require.Equal(t, http.StatusNotFound, recorder.Code, recorder.Body.String())
+	assert.Equal(t, before+1, unresolvedErrorCount())
 }

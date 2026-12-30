@@ -18,7 +18,11 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import { api } from '@/lib/api'
 
-import type { PerformanceMetricsData, PerfSummaryAllData } from './types'
+import type {
+  ConcurrencyData,
+  PerformanceMetricsData,
+  PerfSummaryAllData,
+} from './types'
 
 export async function getDashboardPerfMetricsSummary(
   hours = 24
@@ -40,6 +44,13 @@ export async function getPerfMetricsSummary(
     params: { hours, recent_model: recentModels },
     paramsSerializer: { indexes: null },
   })
+  return res.data
+}
+
+export async function getPerformanceConcurrency(): Promise<ConcurrencyData> {
+  const res = await api.get<ConcurrencyData>(
+    '/api/data/performance/concurrency'
+  )
   return res.data
 }
 
