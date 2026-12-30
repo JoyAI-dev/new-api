@@ -161,10 +161,12 @@ func Relay(c *gin.Context, relayFormat types.RelayFormat) {
 	}
 	relayInfo.SetRequestPluginIngress(ingressSteps, ingressRecord)
 
-	// Per-model in-flight: label only from the enabled-channel cache, so
-	// client-supplied model strings never become label values.
+	// Per-model in-flight: a real model label only when the distributor
+	// routed this request to a channel (ContextKeyChannelId, set in
+	// middleware.Distribute); otherwise the unresolved overflow bucket,
+	// so client-supplied model strings never become label values.
 	metricsLabel := gatewaymetrics.LabelFor(relayInfo.OriginModelName,
-		model.IsEnabledModelForGroups([]string{relayInfo.UsingGroup, relayInfo.TokenGroup}, relayInfo.OriginModelName))
+		common.GetContextKeyInt(c, constant.ContextKeyChannelId) > 0)
 	gatewaymetrics.IncModelInFlight(metricsLabel)
 	defer gatewaymetrics.DecModelInFlight(metricsLabel)
 
