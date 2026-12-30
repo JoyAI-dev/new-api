@@ -48,6 +48,12 @@ export default defineConfig({
     // heaviest test measures ~3.2s uncontended, so 20s keeps headroom for the
     // ~4x slowdown observed on shared runners.
     testTimeout: 20000,
+    // Cap parallel workers. Vitest's default is CPU-1 (27 vmThreads jsdom
+    // workers on a 28-core host, ~0.5 GiB each), which can exhaust memory on
+    // shared machines (2026-12-30: an unbounded `bun run test` on .123 took
+    // the host .24 down). Override with VITEST_MAX_WORKERS when a bigger box
+    // has the headroom.
+    maxWorkers: Number(process.env.VITEST_MAX_WORKERS) || 4,
     clearMocks: true,
     restoreMocks: true,
     projects: [
