@@ -247,6 +247,29 @@ func PickWeightedChannel(targetChannels []*Channel) (*Channel, error) {
 	return nil, errors.New("channel not found")
 }
 
+// IsEnabledModelForGroups reports whether an enabled channel serves name in
+// any of groups, per the enabled-channel cache. This is the channel-resolution
+// gate for metrics labels: only names passing it may become label values.
+func IsEnabledModelForGroups(groups []string, name string) bool {
+	if name == "" || len(groups) == 0 {
+		return false
+	}
+	names := []string{name}
+	if n := ratio_setting.RoutingMatchModelName(name); n != "" && n != name {
+		names = append(names, n)
+	}
+	channelSyncLock.RLock()
+	defer channelSyncLock.RUnlock()
+	for _, group := range groups {
+		for _, n := range names {
+			if len(group2model2channels[group][n]) > 0 {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 func CacheGetChannel(id int) (*Channel, error) {
 	if !common.MemoryCacheEnabled {
 		return GetChannelById(id, true)
